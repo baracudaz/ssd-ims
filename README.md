@@ -71,6 +71,8 @@ Home Assistant neuplatní cenu z panela Energie na údaje importované touto int
 
 Namiesto pevnej ceny môžete v tých istých možnostiach zvoliť **Entita s cenou VT** / **Entita s cenou NT** — ľubovoľný senzor, `input_number` alebo `number`, ktorého stav je cena za kWh v eurách, napr. z integrácie vášho dodávateľa (zákazníci SSE môžu použiť [SSE eZóna](https://github.com/baracudaz/sse-ezona)). Použije sa namiesto pevnej ceny a pri zmene sa náklady hneď prepočítajú. Ak senzor ukladá dlhodobé štatistiky, každá hodina sa ocení cenou, ktorá v nej platila, takže zmena ceny sa prejaví až od svojej hodiny a staršie náklady nezmení. Kým entita nemá hodnotu, náklady sa nepočítajú. Krok 2 a 3 platia aj vtedy.
 
+**Presné hodinové náklady (dvojtarifné sadzby):** po uložení cien nasleduje krok **Časy vysokej tarify**, kde môžete pre každé odberné miesto zadať hodiny VT podľa slovenského času, napr. `00:00-02:00, 10:00-11:00, 15:00-16:00` — štandardné časy SSD pre sadzbu D5 s IMS elektromerom. Portál ich nezobrazuje, poskytne vám ich distribútor. Každá hodina sa potom ocení cenou VT alebo NT podľa svojho času, nielen priemerom. Integrácia časy overí pri každom mesačnom odpočte: ak súčet hodinovej spotreby v zadaných hodinách nesedí s VT na elektromeri, ocení daný mesiac pomerom VT/NT ako doteraz a zapíše do logu upozornenie. Ak pole necháte prázdne, platí výpočet pomerom.
+
 <img src="artifacts/screenshots/options.png" alt="Možnosti SSD IMS" width="450">
 
 **Kde nájdete ceny:** na faktúre od dodávateľa — SSE ich uvádza pod nadpisom *Aktuálne koncové ceny elektriny platné pre Vašu sadzbu*. Tieto koncové ceny už obsahujú silovú elektrinu, distribúciu, poplatky aj DPH, položky faktúry preto nesčítavajte sami. Mesačné poplatky (napr. za istič) v nákladoch nie sú.
@@ -82,7 +84,9 @@ Namiesto pevnej ceny môžete v tých istých možnostiach zvoliť **Entita s ce
 <details>
 <summary>Ako sa náklady počítajú</summary>
 
-Elektromer rozdeľuje spotrebu na VT a NT len v mesačných odpočtoch registrov; kedy HDO prepínalo tarify, portál nezverejňuje. Každá hodina sa preto ocení priemernou cenou svojho obdobia, váženou pomerom VT/NT v tomto období. Mesačné náklady sú tak presné, rozdelenie na hodiny je priemer. Hodiny po poslednom odpočte sa ocenia pomerom predchádzajúceho obdobia a po zverejnení odpočtu sa samy opravia.
+Elektromer rozdeľuje spotrebu na VT a NT len v mesačných odpočtoch registrov; kedy HDO prepínalo tarify, portál nezverejňuje. Bez zadaných časov VT sa preto každá hodina ocení priemernou cenou svojho obdobia, váženou pomerom VT/NT v tomto období. Mesačné náklady sú tak presné, rozdelenie na hodiny je priemer. Hodiny po poslednom odpočte sa ocenia pomerom predchádzajúceho obdobia a po zverejnení odpočtu sa samy opravia.
+
+So zadanými časmi VT sa každé obdobie medzi dvoma odpočtami overí: súčet hodinovej spotreby sa musí zhodovať so spotrebou na registroch a súčet hodín VT so spotrebou VT (s toleranciou 0,01 kWh). Ak sa zhodujú, hodiny obdobia sa ocenia presne cenou VT alebo NT. Ak hodinová spotreba za obdobie chýba (napr. pred začiatkom importu histórie), obdobie sa ocení pomerom. Hodiny po poslednom odpočte sa ocenia presne, ak sa časy potvrdili v poslednom overenom období, a po zverejnení odpočtu sa overia znova. Staršie obdobia, ktoré už nespadajú do prepočtu posledných troch období, si ponechajú pôvodné náklady.
 
 Uložením možností sa nové ceny uplatnia hneď. Pri cenách z možností hodinové náklady sa novou cenou prepočítajú za posledné tri obdobia registrov (zhruba dva mesiace a aktuálny mesiac), staršie hodiny si ponechajú pôvodnú cenu. Pri cenách z entity sa použije história ceny, ktorú si Home Assistant ukladá v jej dlhodobých štatistikách; hodiny pred jej začiatkom sa ocenia prvou známou cenou. Náklady existujú len pre hodiny, ktorých spotreba bola importovaná.
 

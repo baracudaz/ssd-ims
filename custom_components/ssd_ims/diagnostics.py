@@ -9,7 +9,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
 from . import SsdImsConfigEntry
-from .const import CONF_POD_NAME_MAPPING, CONF_POINT_OF_DELIVERY
+from .const import CONF_POD_NAME_MAPPING, CONF_POINT_OF_DELIVERY, CONF_VT_HOURS
 
 # POD IDs are stable utility-meter numbers, and friendly names are
 # user-supplied free text that the config flow's own onboarding copy
@@ -49,9 +49,24 @@ async def async_get_config_entry_diagnostics(
             },
         }
 
+    # VT hours are keyed by POD ID: label the keys like the PODs above.
+    options = dict(entry.options)
+    if CONF_VT_HOURS in options:
+        options[CONF_VT_HOURS] = {
+            pod_labels.get(pod_id, "pod_unknown"): text
+            for pod_id, text in (options[CONF_VT_HOURS] or {}).items()
+        }
+    vt_hours_check = {
+        pod_labels.get(pod_id, "pod_unknown"): check
+        for pod_id, check in (
+            getattr(coordinator, "vt_hours_check", None) or {}
+        ).items()
+    }
+
     return {
         "entry_data": async_redact_data(dict(entry.data), TO_REDACT),
-        "options": dict(entry.options),
+        "options": options,
+        "vt_hours_check": vt_hours_check,
         "pods_discovered": list(pod_labels.values()),
         "coordinator_data": coordinator_data,
     }

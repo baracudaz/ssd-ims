@@ -77,7 +77,14 @@
           "price_vt_entity": "Nepovinné. Entita, ktorej stav je cena VT v eurách za kWh; použije sa namiesto pevnej ceny VT.",
           "price_nt_entity": "Nepovinné. Entita, ktorej stav je cena NT v eurách za kWh; použije sa namiesto pevnej ceny NT."
         }
+      },
+      "vt_hours": {
+        "title": "Časy vysokej tarify",
+        "description": "Nepovinné. Pre presné hodinové náklady zadajte pre každé dvojtarifné odberné miesto časy vysokej tarify (VT) ako rozsahy na celé hodiny oddelené čiarkou, podľa slovenského času, napr. {example} (štandardné časy SSD pre sadzbu D5 s IMS elektromerom). Ostatné hodiny sú nízka tarifa (NT). Portál ich nezobrazuje, poskytne vám ich distribútor. Časy sa overia pri každom mesačnom odpočte registrov: mesiac, v ktorom nesedia s rozdelením VT/NT na elektromeri, sa ocení pomerom VT/NT, ako keď pole necháte prázdne."
       }
+    },
+    "error": {
+      "invalid_vt_hours": "Zadajte rozsahy na celé hodiny, napr. 00:00-02:00, oddelené čiarkou."
     }
   },
   "selector": {

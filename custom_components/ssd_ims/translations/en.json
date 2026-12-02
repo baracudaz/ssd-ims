@@ -77,7 +77,14 @@
           "price_vt_entity": "Optional. An entity whose state is the VT price in EUR per kWh; used instead of the fixed VT price.",
           "price_nt_entity": "Optional. An entity whose state is the NT price in EUR per kWh; used instead of the fixed NT price."
         }
+      },
+      "vt_hours": {
+        "title": "High tariff hours",
+        "description": "Optional. For exact hourly costs, enter the high tariff (VT) hours of each two-rate point as comma-separated ranges on whole hours, Slovak time, e.g. {example} (SSD's standard hours for D5 on an IMS meter). Every other hour is low tariff (NT). The portal doesn't show them; your distributor knows them. The hours are checked against each monthly register reading: a month where they don't match the meter's VT/NT split is priced with its VT/NT mix, as when the field is empty."
       }
+    },
+    "error": {
+      "invalid_vt_hours": "Use whole-hour ranges like 00:00-02:00, separated by commas."
     }
   },
   "selector": {

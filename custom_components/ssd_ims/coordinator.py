@@ -3,9 +3,10 @@
 import asyncio
 import logging
 import random
+from bisect import bisect_left
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
-from typing import Any
+from typing import Any, NamedTuple
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import (
@@ -36,6 +37,7 @@ from .const import (
     CONF_PRICE_VT,
     CONF_PRICE_VT_ENTITY,
     CONF_SCAN_INTERVAL,
+    CONF_VT_HOURS,
     COST_RECOMPUTE_PERIODS,
     CURRENCY,
     DEFAULT_HISTORY_DAYS,
@@ -49,8 +51,15 @@ from .const import (
     SENSOR_TYPE_ACTUAL_CONSUMPTION,
     SENSOR_TYPE_ACTUAL_SUPPLY,
     STAT_ACTUAL_CONSUMPTION_COST,
+    TARIFF_TZ,
+    VT_HOURS_TOLERANCE_KWH,
 )
-from .helpers import PriceHistory, calculate_yesterday_range, sanitize_name
+from .helpers import (
+    PriceHistory,
+    calculate_yesterday_range,
+    parse_vt_hours,
+    sanitize_name,
+)
 from .models import ChartData, PointOfDelivery, RegistryReading
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,6 +69,16 @@ ENABLED_SENSOR_TYPES: tuple[str, ...] = (
     SENSOR_TYPE_ACTUAL_CONSUMPTION,
     SENSOR_TYPE_ACTUAL_SUPPLY,
 )
+
+
+class RegisterPeriod(NamedTuple):
+    """Consumption between two consecutive register readings."""
+
+    start: datetime
+    end: datetime
+    vt_share: float | None
+    vt: float
+    total: float
 
 
 class SsdImsDataCoordinator(DataUpdateCoordinator):
@@ -92,6 +111,11 @@ class SsdImsDataCoordinator(DataUpdateCoordinator):
         self._price_entities_watched: frozenset[str] = frozenset()
         self._unsub_price_entities: CALLBACK_TYPE | None = None
         self._reprice_requested = False
+        # Register periods already warned about for wrong VT hours, so each
+        # is logged once per run of Home Assistant; and the latest result of
+        # the VT hours check per POD, for diagnostics.
+        self._vt_hours_warned: set[tuple[str, datetime]] = set()
+        self.vt_hours_check: dict[str, dict[str, int]] = {}
 
         scan_interval = timedelta(
             minutes=config.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
@@ -826,14 +850,14 @@ class SsdImsDataCoordinator(DataUpdateCoordinator):
     @staticmethod
     def _register_periods(
         readings: list[RegistryReading],
-    ) -> list[tuple[datetime, datetime, float | None]]:
-        """Return (start, end, vt_share) for each pair of consecutive readings.
+    ) -> list[RegisterPeriod]:
+        """Return a period for each pair of consecutive readings.
 
         vt_share is the VT fraction of the period's consumption, or None when
         nothing was consumed. Periods across a meter replacement or a counter
         that went backwards are skipped.
         """
-        periods: list[tuple[datetime, datetime, float | None]] = []
+        periods: list[RegisterPeriod] = []
         ordered = [
             r
             for r in sorted(readings, key=lambda r: r.reading_time)
@@ -846,35 +870,44 @@ class SsdImsDataCoordinator(DataUpdateCoordinator):
                 continue
             total = d_vt + d_nt
             periods.append(
-                (
+                RegisterPeriod(
                     prev.reading_time.astimezone(UTC),
                     cur.reading_time.astimezone(UTC),
                     d_vt / total if total > 0 else None,
+                    d_vt,
+                    total,
                 )
             )
         return periods
 
     @staticmethod
+    def _period_index(periods: list[RegisterPeriod], hour_start: datetime) -> int:
+        """Return the index of the period an hour is priced by.
+
+        An hour belongs to the period its end falls into (a 00:00 reading
+        closes the 23:00 hour). Hours outside all known periods — typically
+        the current month, before its closing reading — use the nearest
+        period: the last one, or the first for hours before it.
+        """
+        hour_end = hour_start + timedelta(hours=1)
+        for i, period in enumerate(periods):
+            if hour_end <= period.end:
+                return i if hour_end > period.start or i == 0 else i - 1
+        return len(periods) - 1
+
+    @staticmethod
     def _blended_price(
-        periods: list[tuple[datetime, datetime, float | None]],
+        periods: list[RegisterPeriod],
         hour_start: datetime,
         price_vt: float,
         price_nt: float,
     ) -> float:
         """Price per kWh for an hour, weighted by its register period's VT/NT mix.
 
-        An hour belongs to the period its end falls into (a 00:00 reading
-        closes the 23:00 hour). Hours outside all known periods — typically
-        the current month, before its closing reading — use the nearest
-        period's mix; periods without consumption fall back to the nearest
-        earlier period that has one.
+        The period is the one from _period_index; periods without consumption
+        fall back to the nearest earlier period that has one.
         """
-        hour_end = hour_start + timedelta(hours=1)
-        index = len(periods) - 1
-        for i, (start, end, _) in enumerate(periods):
-            if hour_end <= end:
-                index = i if hour_end > start or i == 0 else i - 1
-                break
+        index = SsdImsDataCoordinator._period_index(periods, hour_start)
         share = None
         for i in range(index, -1, -1):
             if periods[i][2] is not None:
@@ -884,12 +917,91 @@ class SsdImsDataCoordinator(DataUpdateCoordinator):
             share = next((p[2] for p in periods if p[2] is not None), 0.0)
         return share * price_vt + (1 - share) * price_nt
 
+    @staticmethod
+    def _vt_hours_verdicts(
+        periods: list[RegisterPeriod],
+        hours: list[tuple[datetime, float]],
+        vt_hours: frozenset[int],
+    ) -> list[bool | None]:
+        """Check the VT hours against each register period.
+
+        For each period: True if the hourly consumption adds up to the
+        register delta and its VT hours add up to the VT delta, False if the
+        total matches but the VT part doesn't (the hours are wrong), None if
+        it can't be told (hours missing, e.g. before the history import
+        started, or nothing consumed). An hour belongs to the period its end
+        falls into, as in _period_index. A reading that isn't on the hour
+        splits an hour between two periods, so the tolerance widens by that
+        hour's energy (for the VT part only if it is a VT hour).
+        """
+        if not vt_hours:
+            return [None] * len(periods)
+        ends = [period.end for period in periods]
+        totals = [0.0] * len(periods)
+        vts = [0.0] * len(periods)
+        for start, kwh in hours:
+            end = start + timedelta(hours=1)
+            i = bisect_left(ends, end)
+            if i == len(periods) or not periods[i].start < end:
+                continue
+            totals[i] += kwh
+            if start.astimezone(TARIFF_TZ).hour in vt_hours:
+                vts[i] += kwh
+        by_start = dict(hours)
+        slack = [VT_HOURS_TOLERANCE_KWH] * len(periods)
+        vt_slack = [VT_HOURS_TOLERANCE_KWH] * len(periods)
+        for i, period in enumerate(periods):
+            for edge in (period.start, period.end):
+                hour = edge.replace(minute=0, second=0, microsecond=0)
+                if hour != edge:
+                    kwh = abs(by_start.get(hour, 0.0))
+                    slack[i] += kwh
+                    # Only a VT hour can shift the VT part.
+                    if hour.astimezone(TARIFF_TZ).hour in vt_hours:
+                        vt_slack[i] += kwh
+        verdicts: list[bool | None] = []
+        for i, period in enumerate(periods):
+            if period.total <= 0 or abs(totals[i] - period.total) > slack[i]:
+                verdicts.append(None)
+            else:
+                verdicts.append(abs(vts[i] - period.vt) <= vt_slack[i])
+        return verdicts
+
+    @staticmethod
+    def _uses_vt_hours(
+        periods: list[RegisterPeriod],
+        verdicts: list[bool | None],
+        hour_start: datetime,
+    ) -> bool:
+        """Whether an hour is priced by the VT hours rather than the mix.
+
+        Hours inside a period follow its verdict. Hours after the last
+        reading (the open period) follow the latest period that could be
+        checked; they're recomputed once their own period is closed.
+        """
+        if not periods:
+            return False
+        index = SsdImsDataCoordinator._period_index(periods, hour_start)
+        if hour_start + timedelta(hours=1) <= periods[-1].end:
+            return verdicts[index] is True
+        return next((v for v in reversed(verdicts) if v is not None), None) is True
+
+    def _pod_vt_hours(self, pod_id: str) -> frozenset[int]:
+        """Return the VT hours set in the options for a POD, empty if none."""
+        text = (self.config.get(CONF_VT_HOURS) or {}).get(pod_id) or ""
+        try:
+            return parse_vt_hours(text)
+        except ValueError:
+            _LOGGER.warning("Ignoring invalid VT hours %r", text)
+            return frozenset()
+
     async def _update_hourly_costs(self, pod_ids: list[str]) -> None:
         """Import an hourly cost statistic for actual_consumption.
 
         Lets the Energy dashboard use the hourly consumption statistic with
-        costs: each hour's kWh x the blended VT/NT price of its register
-        period. Costs from COST_RECOMPUTE_PERIODS register periods back are
+        costs: each hour's kWh x its VT or NT price when the POD has VT hours
+        that the register readings confirm, otherwise x the blended VT/NT
+        price of its register period. Costs from COST_RECOMPUTE_PERIODS register periods back are
         recomputed on every run, which corrects hours that were priced
         provisionally before their period's closing reading was published.
         Existing rows are overwritten in place by the recorder.
@@ -912,9 +1024,11 @@ class SsdImsDataCoordinator(DataUpdateCoordinator):
             price_vt, price_nt = await self._pod_price_histories(pod_id)
             if price_vt is None:
                 continue
+            vt_hours = self._pod_vt_hours(pod_id)
             if price_nt is None:
                 # Single-rate tariff (D1/D2): all consumption is at the VT price.
                 price_nt = price_vt
+                vt_hours = frozenset()
             readings = self._registry_readings.get(pod_id)
             periods = self._register_periods(readings or [])
             if not periods:
@@ -932,6 +1046,8 @@ class SsdImsDataCoordinator(DataUpdateCoordinator):
                     periods,
                     price_vt,
                     price_nt,
+                    vt_hours=vt_hours,
+                    pod_id=pod_id,
                 )
             except Exception as e:
                 _LOGGER.error("Error computing hourly costs for %s: %s", cost_id, e)
@@ -941,9 +1057,11 @@ class SsdImsDataCoordinator(DataUpdateCoordinator):
         energy_id: str,
         cost_id: str,
         name: str,
-        periods: list[tuple[datetime, datetime, float | None]],
+        periods: list[RegisterPeriod],
         price_vt: PriceHistory,
         price_nt: PriceHistory,
+        vt_hours: frozenset[int] = frozenset(),
+        pod_id: str = "",
     ) -> None:
         """Import hourly costs, each hour priced with the prices valid then."""
         recorder = get_instance(self.hass)
@@ -1007,18 +1125,34 @@ class SsdImsDataCoordinator(DataUpdateCoordinator):
                 _stats, energy_id, recompute_from
             )
 
-        stats = []
+        changes: list[tuple[datetime, float]] = []
         previous_sum = 0.0
-        for row in energy_rows:
-            start = _ts(row["start"])
+        for i, row in enumerate(energy_rows):
             energy_sum = row["sum"] or 0.0
-            change = energy_sum - previous_sum
+            # The first row of a window that doesn't start at the beginning
+            # has no predecessor here, so its change is unknown.
+            if i or recompute_from == REGISTRY_HISTORY_START:
+                changes.append((_ts(row["start"]), energy_sum - previous_sum))
             previous_sum = energy_sum
+
+        verdicts = self._vt_hours_verdicts(periods, changes, vt_hours)
+        if vt_hours:
+            self._log_vt_hours_check(pod_id, periods, verdicts, recompute_from)
+        else:
+            self.vt_hours_check.pop(pod_id, None)
+
+        stats = []
+        for start, change in changes:
             if start < recompute_from:
                 continue
-            cost_sum += change * self._blended_price(
-                periods, start, price_vt.at(start), price_nt.at(start)
-            )
+            if self._uses_vt_hours(periods, verdicts, start):
+                vt = start.astimezone(TARIFF_TZ).hour in vt_hours
+                price = (price_vt if vt else price_nt).at(start)
+            else:
+                price = self._blended_price(
+                    periods, start, price_vt.at(start), price_nt.at(start)
+                )
+            cost_sum += change * price
             stats.append({"start": start, "sum": round(cost_sum, 6)})
 
         if not stats:
@@ -1039,6 +1173,34 @@ class SsdImsDataCoordinator(DataUpdateCoordinator):
             cost_id,
             recompute_from,
         )
+
+    def _log_vt_hours_check(
+        self,
+        pod_id: str,
+        periods: list[RegisterPeriod],
+        verdicts: list[bool | None],
+        recompute_from: datetime,
+    ) -> None:
+        """Record the VT hours check, and warn once about each wrong period."""
+        self.vt_hours_check[pod_id] = {
+            "confirmed": verdicts.count(True),
+            "contradicted": verdicts.count(False),
+            "unchecked": verdicts.count(None),
+        }
+        for period, verdict in zip(periods, verdicts, strict=True):
+            key = (pod_id, period.start)
+            if verdict is not False or period.end <= recompute_from:
+                continue
+            if key in self._vt_hours_warned:
+                continue
+            self._vt_hours_warned.add(key)
+            _LOGGER.warning(
+                "The VT hours don't match the register readings from %s to %s; "
+                "that period is priced with its VT/NT mix instead. Check the "
+                "VT hours in the options",
+                period.start.astimezone(TARIFF_TZ).date(),
+                period.end.astimezone(TARIFF_TZ).date(),
+            )
 
     async def _discover_pods(self) -> None:
         """Discover points of delivery."""
