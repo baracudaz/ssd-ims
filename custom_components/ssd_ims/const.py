@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import Final
+from zoneinfo import ZoneInfo
 
 # Domain
 DOMAIN: Final = "ssd_ims"
@@ -23,6 +24,19 @@ CONF_PRICE_NT: Final = "price_nt"
 # price per kWh; they win over the fixed prices above.
 CONF_PRICE_VT_ENTITY: Final = "price_vt_entity"
 CONF_PRICE_NT_ENTITY: Final = "price_nt_entity"
+# Optional high tariff (VT) hours per POD, {pod_id: "00:00-02:00, ..."}.
+# With them each hour of actual_consumption is priced exactly, as long as the
+# register readings confirm the hours (see _vt_hours_verdicts).
+CONF_VT_HOURS: Final = "vt_hours"
+# SSD's standard VT hours for D5 on IMS meters (SSD's e-mail of 2026-12-02);
+# shown as an example in the options, never applied on their own.
+SSD_D5_VT_HOURS: Final = "00:00-02:00, 10:00-11:00, 15:00-16:00"
+# Tariff hours are Slovak wall-clock time, in summer too (checked against the
+# registers for July 2026), whatever Home Assistant's time zone is.
+TARIFF_TZ: Final = ZoneInfo("Europe/Bratislava")
+# How far the hourly sums may differ from a register period's deltas and
+# still count as equal; the portal rounds both to Wh.
+VT_HOURS_TOLERANCE_KWH: Final = 0.01
 # SSD operates in Slovakia, so tariff prices and costs are always in euros,
 # regardless of the currency configured in Home Assistant.
 CURRENCY: Final = "EUR"

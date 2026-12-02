@@ -352,6 +352,8 @@ async def test_hourly_cost_follows_register_mix_and_is_corrected_later(
     }
     coordinator._stats_lock = asyncio.Lock()
     coordinator.data = {}  # not the first refresh
+    coordinator._vt_hours_warned = set()
+    coordinator.vt_hours_check = {}
 
     def reading(when, vt, nt):
         return RegistryReading(

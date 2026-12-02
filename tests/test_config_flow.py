@@ -330,6 +330,8 @@ async def test_options_flow_updates_scan_interval(hass: HomeAssistant):
         result["flow_id"],
         {"scan_interval": "720"},
     )
+    assert result["step_id"] == "vt_hours"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     coordinator.update_config.assert_called_once()
@@ -363,6 +365,8 @@ async def test_options_flow_saves_tariff_prices(hass: HomeAssistant):
         result["flow_id"],
         {"scan_interval": "360", "price_vt": 0.2502, "price_nt": 0.1376},
     )
+    assert result["step_id"] == "vt_hours"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["price_vt"] == 0.2502
@@ -402,6 +406,8 @@ async def test_options_flow_saves_price_entities(hass: HomeAssistant):
             "price_nt_entity": "input_number.price_nt",
         },
     )
+    assert result["step_id"] == "vt_hours"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["price_vt_entity"] == "sensor.supplier_price_vt"
@@ -432,6 +438,8 @@ async def test_options_flow_prices_are_optional(hass: HomeAssistant):
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"scan_interval": "360"}
     )
+    assert result["step_id"] == "vt_hours"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert "price_vt" not in entry.options

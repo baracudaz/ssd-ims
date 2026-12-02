@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 2.7.0
+
+- **New feature**: High tariff (VT) hours (#54). The options have a second page, *High tariff hours*, with an optional field per POD for its VT hours as whole-hour ranges in Slovak time, e.g. `00:00-02:00, 10:00-11:00, 15:00-16:00` (SSD's standard hours for D5 on an IMS meter, which the portal doesn't show). The hourly cost statistic `actual_consumption_cost` then prices each hour with the VT or NT price instead of its register period's VT/NT mix. Each register period is checked first: the hourly consumption must add up to the register total and its VT hours to the register VT delta (within 0.01 kWh). A period where the VT part doesn't match is priced with its mix as before, and a warning is logged once; a period without complete hourly data is priced with its mix silently. Hours after the last reading follow the latest checked period and are checked again with the closing reading. Diagnostics show how many periods were confirmed.
+- **Bug fix**: The VT/NT price entities (2.6.0) were ignored after a restart of Home Assistant until the options were saved again: costs used the fixed prices from the options instead, or stopped without them. All options now reach the integration on setup.
+
+**Upgrading**: nothing changes until you enter VT hours. The usual recompute covers the last three register periods (about two months and the current month); older hourly costs keep their blended prices.
+
 ## Version 2.6.1
 
 - **Bug fix**: An expired SSD IMS password broke setup with "4 validation errors for AuthResponse" and endless retries. The portal answers such a login with only a redirect to its password-change page; this is now a refused login, so Home Assistant asks to re-authenticate, and the login and re-authenticate forms say the password has expired (change it at <https://ims.ssd.sk> first). This also applies when the password expires while Home Assistant is running.

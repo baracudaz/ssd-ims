@@ -21,6 +21,7 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
 )
 
 from .api_client import SsdImsApiClient
@@ -34,6 +35,7 @@ from .const import (
     CONF_PRICE_VT,
     CONF_PRICE_VT_ENTITY,
     CONF_SCAN_INTERVAL,
+    CONF_VT_HOURS,
     CURRENCY,
     DEFAULT_ENABLE_HISTORY_IMPORT,
     DEFAULT_HISTORY_DAYS,
@@ -42,8 +44,9 @@ from .const import (
     NAME,
     POD_NAME_MAX_LENGTH,
     SCAN_INTERVAL_OPTIONS,
+    SSD_D5_VT_HOURS,
 )
-from .helpers import sanitize_name
+from .helpers import parse_vt_hours, sanitize_name
 from .models import PointOfDelivery
 
 _LOGGER = logging.getLogger(__name__)
@@ -402,6 +405,10 @@ class SsdImsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class SsdImsOptionsFlow(config_entries.OptionsFlow):
     """Handle SSD IMS options flow."""
 
+    def __init__(self) -> None:
+        """Start with no options entered yet."""
+        self._data: dict[str, Any] = {}
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
@@ -415,13 +422,8 @@ class SsdImsOptionsFlow(config_entries.OptionsFlow):
                     user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
                 ),
             }
-            # Update coordinator configuration
-            coordinator = self.config_entry.runtime_data
-            await coordinator.update_config({**self.config_entry.data, **user_input})
-            # Apply new prices/settings now rather than at the next scheduled
-            # poll, which can be up to a day away.
-            await coordinator.async_request_refresh()
-            return self.async_create_entry(title="", data=user_input)
+            self._data = user_input
+            return await self.async_step_vt_hours()
 
         price_selector = NumberSelector(
             NumberSelectorConfig(
@@ -478,6 +480,84 @@ class SsdImsOptionsFlow(config_entries.OptionsFlow):
             ),
             errors=errors,
         )
+
+    def _pod_labels(self) -> dict[str, str]:
+        """Return a field label per configured POD: its friendly name.
+
+        A name used by more than one POD gets the POD ID appended, so every
+        field is distinct.
+        """
+        names = self.config_entry.data.get(CONF_POD_NAME_MAPPING) or {}
+        pod_ids = self.config_entry.data.get(CONF_POINT_OF_DELIVERY) or []
+        labels = {pod_id: names.get(pod_id) or pod_id for pod_id in pod_ids}
+        counts: dict[str, int] = {}
+        for label in labels.values():
+            counts[label] = counts.get(label, 0) + 1
+        return {
+            pod_id: label if counts[label] == 1 else f"{label} ({pod_id})"
+            for pod_id, label in labels.items()
+        }
+
+    async def async_step_vt_hours(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Enter the high tariff (VT) hours of each POD, all optional.
+
+        An empty field keeps pricing that POD's hours with the VT/NT mix of
+        their register period.
+        """
+        labels = self._pod_labels()
+        stored: dict[str, str] = {
+            pod_id: text
+            for pod_id, text in (
+                self.config_entry.options.get(CONF_VT_HOURS) or {}
+            ).items()
+            if pod_id in labels
+        }
+        errors: dict[str, str] = {}
+        if user_input is not None or not labels:
+            for pod_id, label in labels.items():
+                text = str((user_input or {}).get(label) or "").strip()
+                try:
+                    parse_vt_hours(text)
+                except ValueError:
+                    errors[label] = "invalid_vt_hours"
+                    continue
+                if text:
+                    stored[pod_id] = text
+                else:
+                    stored.pop(pod_id, None)
+            if not errors:
+                return await self._async_save({**self._data, CONF_VT_HOURS: stored})
+
+        return self.async_show_form(
+            step_id="vt_hours",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        label,
+                        description={
+                            "suggested_value": (user_input or {}).get(label)
+                            or stored.get(pod_id)
+                        },
+                    ): TextSelector()
+                    for pod_id, label in labels.items()
+                }
+            ),
+            errors=errors,
+            description_placeholders={"example": SSD_D5_VT_HOURS},
+        )
+
+    async def _async_save(
+        self, data: dict[str, Any]
+    ) -> config_entries.ConfigFlowResult:
+        """Store the options and apply them right away."""
+        coordinator = self.config_entry.runtime_data
+        await coordinator.update_config({**self.config_entry.data, **data})
+        # Apply new prices/settings now rather than at the next scheduled
+        # poll, which can be up to a day away.
+        await coordinator.async_request_refresh()
+        return self.async_create_entry(title="", data=data)
 
 
 class InvalidAuth(HomeAssistantError):

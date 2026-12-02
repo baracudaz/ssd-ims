@@ -17,7 +17,7 @@ from custom_components.ssd_ims.const import (
     CONF_PRICE_VT_ENTITY,
     REGISTRY_HISTORY_START,
 )
-from custom_components.ssd_ims.coordinator import SsdImsDataCoordinator
+from custom_components.ssd_ims.coordinator import RegisterPeriod, SsdImsDataCoordinator
 from custom_components.ssd_ims.helpers import PriceHistory
 from custom_components.ssd_ims.models import REGISTRY_COLUMNS, RegistryReading
 
@@ -226,6 +226,8 @@ def _make_coordinator(api_client, config, data=None):
     coordinator._price_entities_watched = frozenset()
     coordinator._unsub_price_entities = None
     coordinator._reprice_requested = False
+    coordinator._vt_hours_warned = set()
+    coordinator.vt_hours_check = {}
     coordinator.data = data
     return coordinator
 
@@ -832,7 +834,9 @@ class TestHourlyCostsWithPriceHistory:
         """Hours before the change keep the old price, even when recomputed."""
         coordinator = _make_coordinator(MagicMock(), {})
         # One register period covering everything, all VT
-        periods = [(H0 - timedelta(days=1), H0 + timedelta(days=1), 1.0)]
+        periods = [
+            RegisterPeriod(H0 - timedelta(days=1), H0 + timedelta(days=1), 1.0, 1, 1)
+        ]
         energy_rows = [
             {"start": H0 + timedelta(hours=h), "sum": float(h + 1)} for h in range(4)
         ]

@@ -19,8 +19,11 @@ from .const import (
     CONF_POD_NAME_MAPPING,
     CONF_POINT_OF_DELIVERY,
     CONF_PRICE_NT,
+    CONF_PRICE_NT_ENTITY,
     CONF_PRICE_VT,
+    CONF_PRICE_VT_ENTITY,
     CONF_SCAN_INTERVAL,
+    CONF_VT_HOURS,
     DEFAULT_HISTORY_DAYS,
     DEFAULT_POINT_OF_DELIVERY,
     DEFAULT_SCAN_INTERVAL,
@@ -110,10 +113,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: SsdImsConfigEntry) -> bo
         CONF_POD_NAME_MAPPING: entry.data.get(CONF_POD_NAME_MAPPING, {}),
         CONF_HISTORY_DAYS: entry.data.get(CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS),
     }
-    # Optional tariff prices only ever live in entry.options
-    for price_key in (CONF_PRICE_VT, CONF_PRICE_NT):
-        if (price := entry.options.get(price_key)) is not None:
-            config[price_key] = price
+    # Optional prices, price entities and VT hours only ever live in
+    # entry.options
+    for key in (
+        CONF_PRICE_VT,
+        CONF_PRICE_NT,
+        CONF_PRICE_VT_ENTITY,
+        CONF_PRICE_NT_ENTITY,
+        CONF_VT_HOURS,
+    ):
+        if (value := entry.options.get(key)) is not None:
+            config[key] = value
 
     coordinator = SsdImsDataCoordinator(hass, api_client, config, entry)
     entry.runtime_data = coordinator

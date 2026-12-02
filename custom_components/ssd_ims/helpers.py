@@ -59,3 +59,37 @@ class PriceHistory:
     def __repr__(self) -> str:
         """Short description for logs and test output."""
         return f"PriceHistory(current={self.current}, points={len(self._values)})"
+
+
+def parse_vt_hours(text: str) -> frozenset[int]:
+    """Return the local hours (0-23) in comma-separated ``HH:MM-HH:MM`` ranges.
+
+    Ranges are on whole hours, as the consumption is hourly; ``24:00`` may
+    end one, and a range may run over midnight (``22:00-06:00``). Raise
+    ``ValueError`` for anything else. Empty text gives no hours.
+    """
+    hours: set[int] = set()
+    for part in text.replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        pieces = [piece.strip() for piece in part.split("-")]
+        if len(pieces) != 2:
+            raise ValueError(part)
+        start, end = _whole_hour(pieces[0]), _whole_hour(pieces[1])
+        if start == end or start == 24:
+            raise ValueError(part)
+        hour = start
+        while True:
+            hours.add(hour)
+            hour = (hour + 1) % 24
+            if hour == end % 24:
+                break
+    return frozenset(hours)
+
+
+def _whole_hour(text: str) -> int:
+    hours, _, minutes = text.partition(":")
+    if not (hours.isdigit() and minutes == "00") or not 0 <= int(hours) <= 24:
+        raise ValueError(text)
+    return int(hours)
